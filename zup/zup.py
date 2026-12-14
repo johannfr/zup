@@ -20,7 +20,7 @@ from PySide6.QtCore import (
     Signal,
     Slot,
 )
-from PySide6.QtGui import QCloseEvent, QIcon, QKeyEvent
+from PySide6.QtGui import QCloseEvent, QIcon, QKeyEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -183,6 +183,13 @@ class LogWorkDialog(QDialog):
             QIcon(resolve_icon("log-work.png")), self.tr("&Register"), self
         )
         register_button.clicked.connect(self._register_action)
+        register_button.setToolTip(self.tr("Register (Ctrl+Enter)"))
+        submit_shortcut = QShortcut(self)
+        submit_shortcut.setKeys(
+            [QKeySequence("Ctrl+Return"), QKeySequence("Ctrl+Enter")]
+        )
+        submit_shortcut.setAutoRepeat(False)
+        submit_shortcut.activated.connect(register_button.click)
         cancel_button = QPushButton(
             QIcon(resolve_icon("cancel.png")), self.tr("&Cancel")
         )

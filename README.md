@@ -23,7 +23,8 @@ to log work, open settings, or quit.
 
 The dropdown shows all non-terminal tasks from your configured lists. Each entry
 is prefixed with the list name. Select a task, optionally enter a description,
-select a duration, and click **Register**. The controls are disabled while Zup
+select a duration, and click **Register** or press **Ctrl+Enter**. Pressing
+Enter alone won't submit the entry. The controls are disabled while Zup
 waits for ClickUp. If the result is uncertain, check ClickUp before retrying to
 avoid duplicate hours. If only the description is missing, edit the existing
 entry in ClickUp instead of registering it again.

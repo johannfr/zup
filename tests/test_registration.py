@@ -3,6 +3,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 import requests
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from zup.clickup_client import ClickUpClient
@@ -56,6 +58,30 @@ class RegistrationTest(unittest.TestCase):
         self.app.processEvents()
         self.assertIsNone(self.dialog.pending_registration)
         self.post.assert_called_once()
+
+    def test_ctrl_return_submits_from_description_but_plain_enter_does_not(self):
+        field = self.dialog.description_edit
+        field.setFocus()
+        self.app.processEvents()
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        QTest.keyClick(field, Qt.Key.Key_Enter, Qt.KeyboardModifier.KeypadModifier)
+        self.assertIsNone(self.dialog.pending_registration)
+        self.post.assert_not_called()
+        QTest.keyClick(field, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+        self.finish()
+        self.assertFalse(self.dialog.isVisible())
+
+    def test_ctrl_keypad_enter_submits_from_duration(self):
+        field = self.dialog.duration_selector
+        field.setFocus()
+        self.app.processEvents()
+        QTest.keyClick(
+            field,
+            Qt.Key.Key_Enter,
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.KeypadModifier,
+        )
+        self.finish()
+        self.assertFalse(self.dialog.isVisible())
 
     def test_history_toggle_fits_height_and_preserves_user_width(self):
         dialog = self.dialog
