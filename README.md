@@ -61,14 +61,11 @@ please be patient. Expand the nodes to find the lists you want and tick their ch
 ### Monthly timesheet export
 
 Run `zup-timesheet --year 2026 --month 11 > timesheet.json` to export a month.
-Each task row includes its ClickUp `list_id`, `verk`, and `verkhluti`. The codes
-come from the settings **at export time**: if a code is missing, the hours are
-still included and the missing value is `null`. Fix the list in Settings and
-re-export; changes do not affect a previously saved JSON file.
-
-Uppaskrift uses the two codes on each row. It checks the whole file before
-opening the browser, so an unmapped row or an old export without codes won't
-result in a partial submission. There is no fallback to the old `.env` codes.
+The JSON groups hours and descriptions by day, task, and ClickUp list. Each
+row includes the list ID (`list_id`) and two optional job codes (`verk` and
+`verkhluti`). Zup reads the codes from Settings at export time. Unset codes
+appear as `null` without affecting the hours. To apply updated codes to a
+previous month, export that month again.
 
 ## Credits
 
