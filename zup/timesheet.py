@@ -20,7 +20,7 @@ import sys
 import click
 
 from zup.clickup_client import ClickUpClient
-from zup.config_store import ConfigStore
+from zup.config_store import ClickUpListRecord, ConfigStore
 
 LOG = logging.getLogger(__name__)
 
@@ -40,7 +40,12 @@ def _ms_to_local_date(ms: int) -> str:
     return datetime.datetime.fromtimestamp(ms / 1000).strftime("%Y-%m-%d")
 
 
-def fetch_timesheet(client: ClickUpClient, year: int, month: int) -> dict:
+def fetch_timesheet(
+    client: ClickUpClient,
+    year: int,
+    month: int,
+    clickup_lists: list[ClickUpListRecord] | None = None,
+) -> dict:
     """
     Fetch and accumulate time entries for the given month.
 
@@ -52,7 +57,8 @@ def fetch_timesheet(client: ClickUpClient, year: int, month: int) -> dict:
           "days": [
             {
               "date": "YYYY-MM-DD",
-              "tasks": [{"id": str, "name": str, "hours": float}],
+              "tasks": [{"id": str, "name": str, "hours": float, "descriptions": list[str],
+                         "list_id": str | None, "verk": str | None, "verkhluti": str | None}],
               "total_hours": float
             }
           ],
@@ -90,9 +96,10 @@ def fetch_timesheet(client: ClickUpClient, year: int, month: int) -> dict:
     entries = response_data.get("data", [])
     LOG.debug("Received %d raw time entr(ies)", len(entries))
 
-    # Accumulate: {date: {task_id: {"name": str, "ms": int}}}
-    # Preserve insertion order within each day for stable output.
-    days: dict[str, dict[str, dict]] = {}
+    lists_by_id = {str(item["id"]): item for item in clickup_lists or []}
+    # Keep time logged against different lists separate, even for the same task.
+    days: dict[str, dict[tuple[str, str | None], dict]] = {}
+    custom_ids: dict[str, str] = {}
 
     for entry in entries:
         duration_ms = int(entry.get("duration", 0))
@@ -107,6 +114,8 @@ def fetch_timesheet(client: ClickUpClient, year: int, month: int) -> dict:
         task = entry.get("task") or {}
         task_id: str = task.get("id", "unknown")
         task_name: str = task.get("name", "(no task name)")
+        if custom_id := task.get("custom_id"):
+            custom_ids[task_id] = custom_id
 
         LOG.debug(
             "  %s  +%dms  task=%s (%s)",
@@ -116,11 +125,18 @@ def fetch_timesheet(client: ClickUpClient, year: int, month: int) -> dict:
             task_id,
         )
 
+        raw_list_id = (entry.get("task_location") or {}).get("list_id")
+        list_id = str(raw_list_id) if raw_list_id not in (None, "") else None
+        key = (task_id, list_id)
         if date not in days:
             days[date] = {}
-        if task_id not in days[date]:
-            days[date][task_id] = {"name": task_name, "ms": 0}
-        days[date][task_id]["ms"] += duration_ms
+        if key not in days[date]:
+            days[date][key] = {"name": task_name, "ms": 0, "descriptions": []}
+        row = days[date][key]
+        row["ms"] += duration_ms
+        description = entry.get("description")
+        if isinstance(description, str) and (note := description.strip()):
+            row["descriptions"].append(note)
 
     # Build output structure.
     total_ms = 0
@@ -128,14 +144,19 @@ def fetch_timesheet(client: ClickUpClient, year: int, month: int) -> dict:
     for date in sorted(days):
         day_ms = 0
         tasks_out = []
-        for task_id, data in days[date].items():
+        for (task_id, list_id), data in days[date].items():
+            mapping = lists_by_id.get(list_id, {}) if list_id is not None else {}
             task_ms = data["ms"]
             day_ms += task_ms
             tasks_out.append(
                 {
-                    "id": task_id,
+                    "id": custom_ids.get(task_id, task_id),
                     "name": data["name"],
+                    "list_id": list_id,
+                    "verk": mapping.get("verk") or None,
+                    "verkhluti": mapping.get("verkhluti") or None,
                     "hours": round(task_ms * _MS_TO_HOURS, 2),
+                    "descriptions": data["descriptions"],
                 }
             )
         total_ms += day_ms
@@ -179,7 +200,8 @@ def main(year: int, month: int) -> None:
     )
     LOG.setLevel(logging.DEBUG)
 
-    token = ConfigStore().get("clickup_token")
+    config = ConfigStore()
+    token = config.get("clickup_token")
     if not token:
         raise click.ClickException(
             "No ClickUp API token configured. Set it via the Zup settings dialog."
@@ -187,7 +209,7 @@ def main(year: int, month: int) -> None:
 
     client = ClickUpClient(user_token=token)
     try:
-        sheet = fetch_timesheet(client, year, month)
+        sheet = fetch_timesheet(client, year, month, config.get_clickup_lists())
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
 

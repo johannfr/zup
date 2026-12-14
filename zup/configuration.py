@@ -1,16 +1,17 @@
 import logging
-import re
 import sys
 from typing import Optional
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QButtonGroup,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -18,6 +19,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -32,9 +35,6 @@ from zup.constants import (
 )
 
 LOG = logging.getLogger(__name__)
-
-# Regex for extracting the list ID from a list widget entry like "My List (abc123)"
-_LIST_ENTRY_RE = re.compile(r"^(.*)\s+\(([^)]+)\)$")
 
 
 class TimeSpinner(QSpinBox):
@@ -221,10 +221,24 @@ class Configuration(QDialog):
         self.clickup_token.setEchoMode(QLineEdit.EchoMode.Password)
 
         # List of ClickUp lists to pull tasks from
-        self._lists_widget = QListWidget()
-        self._lists_widget.setMaximumHeight(120)
-        for entry in self.config_store.get("clickup_lists_display", []):
-            self._lists_widget.addItem(entry)
+        self._lists_widget = QTableWidget(0, 3)
+        self._lists_widget.setHorizontalHeaderLabels(
+            [self.tr("List"), self.tr("Verk"), self.tr("Verkhluti")]
+        )
+        self._lists_widget.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.Stretch
+        )
+        self._lists_widget.verticalHeader().hide()
+        self._lists_widget.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self._lists_widget.setSelectionMode(
+            QAbstractItemView.SelectionMode.SingleSelection
+        )
+        for record in self.config_store.get_clickup_lists():
+            self._append_list(
+                record["id"], record["name"], record["verk"], record["verkhluti"]
+            )
 
         add_list_button = QPushButton(self.tr("&Add list..."))
         add_list_button.clicked.connect(self._add_list_action)
@@ -356,6 +370,28 @@ class Configuration(QDialog):
 
     # --- ClickUp list management ---
 
+    def _append_list(
+        self,
+        list_id: str,
+        name: str,
+        verk: str | None = None,
+        verkhluti: str | None = None,
+    ) -> None:
+        table = self._lists_widget
+        row = table.rowCount()
+        table.insertRow(row)
+        item = QTableWidgetItem(f"{name} ({list_id})" if name != list_id else list_id)
+        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        item.setData(Qt.ItemDataRole.UserRole, {"id": list_id, "name": name})
+        table.setItem(row, 0, item)
+        for col, value in enumerate((verk, verkhluti), start=1):
+            editor = QLineEdit(value or "")
+            editor.setPlaceholderText(self.tr("Not set"))
+            editor.setAccessibleName(
+                f"{name}: {table.horizontalHeaderItem(col).text()}"
+            )
+            table.setCellWidget(row, col, editor)
+
     def _add_list_action(self) -> None:
         token = self.clickup_token.text().strip()
         if not token:
@@ -366,42 +402,39 @@ class Configuration(QDialog):
             )
             return
 
-        # Collect IDs already in the list widget to avoid duplicates
-        existing_ids: set[str] = set()
-        for i in range(self._lists_widget.count()):
-            entry = self._lists_widget.item(i).text()
-            m = _LIST_ENTRY_RE.match(entry)
-            if m:
-                existing_ids.add(m.group(2))
+        existing_ids = {
+            self._lists_widget.item(i, 0).data(Qt.ItemDataRole.UserRole)["id"]
+            for i in range(self._lists_widget.rowCount())
+        }
 
         self._picker = ListPickerDialog(user_token=token, parent=self)
         if self._picker.exec() == QDialog.DialogCode.Accepted:
             for lst in self._picker.selected_lists():
-                if lst["id"] not in existing_ids:
-                    self._lists_widget.addItem(f"{lst['name']} ({lst['id']})")
-                    existing_ids.add(lst["id"])
+                list_id = str(lst["id"])
+                if list_id not in existing_ids:
+                    self._append_list(list_id, lst["name"])
+                    existing_ids.add(list_id)
 
     def _remove_list_action(self) -> None:
         row = self._lists_widget.currentRow()
         if row >= 0:
-            self._lists_widget.takeItem(row)
+            self._lists_widget.removeRow(row)
 
     # --- Save / Cancel ---
 
     def _save_action(self) -> None:
         self.config_store.set("clickup_token", self.clickup_token.text().strip())
 
-        display_entries = [
-            self._lists_widget.item(i).text() for i in range(self._lists_widget.count())
-        ]
-        # Parse IDs out for runtime use; keep display strings for the UI
-        list_ids = []
-        for entry in display_entries:
-            m = _LIST_ENTRY_RE.match(entry)
-            if m:
-                list_ids.append(m.group(2))
-        self.config_store.set("clickup_lists", list_ids)
-        self.config_store.set("clickup_lists_display", display_entries)
+        table = self._lists_widget
+        records = []
+        for row in range(table.rowCount()):
+            record = table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+            for col, key in enumerate(("verk", "verkhluti"), start=1):
+                editor = table.cellWidget(row, col)
+                assert isinstance(editor, QLineEdit)
+                record[key] = editor.text().strip() or None
+            records.append(record)
+        self.config_store.set("clickup_list_records", records)
 
         schedule_items = [
             self.schedule_list.item(i).text() for i in range(self.schedule_list.count())

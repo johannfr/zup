@@ -7,10 +7,19 @@ import os
 import re
 import signal
 import sys
-from typing import Any, Callable, Optional, cast
+from typing import Optional, cast
 
 import pendulum
-from PySide6.QtCore import QEvent, QRunnable, Qt, QThreadPool, QTimer, Slot
+from PySide6.QtCore import (
+    QEvent,
+    QObject,
+    QRunnable,
+    Qt,
+    QThreadPool,
+    QTimer,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import QCloseEvent, QIcon, QKeyEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -19,6 +28,8 @@ from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
+    QLayout,
+    QLineEdit,
     QMenu,
     QMessageBox,
     QPushButton,
@@ -28,11 +39,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from zup.clickup_client import ClickUpClient
+from zup.clickup_client import ClickUpClient, RegistrationRejected
 from zup.config_store import ConfigStore
 from zup.configuration import Configuration
 from zup.constants import (
-    DEFAULT_CLICKUP_LISTS,
     DEFAULT_INTERVAL_HOURS,
     DEFAULT_INTERVAL_MINUTES,
     DEFAULT_SCHEDULE_LIST,
@@ -76,23 +86,39 @@ def _parse_duration(text: str) -> float:
     return total
 
 
-class Worker(QRunnable):
-    """
-    A generic worker thread that can run any function with arguments.
-    """
+class RegistrationSignals(QObject):
+    saved = Signal(bool)
+    failed = Signal(str)
 
-    def __init__(self, fn: Callable, *args: Any, **kwargs: Any) -> None:
+
+class RegistrationWorker(QRunnable):
+    def __init__(
+        self, client: ClickUpClient, issue_id: str, hours: float, note: str | None
+    ):
         super().__init__()
-        self.fn = fn
-        self.args = args
-        self.kwargs = kwargs
+        self.signals = RegistrationSignals()
+        self.client = client
+        self.issue_id = issue_id
+        self.hours = hours
+        self.note = note
 
     @Slot()
     def run(self) -> None:
-        """
-        Execute the worker's function.
-        """
-        self.fn(*self.args, **self.kwargs)
+        try:
+            verified = self.client.submit_time_registration(
+                self.issue_id, self.hours, self.note
+            )
+        except RegistrationRejected as exc:
+            self.signals.failed.emit(str(exc))
+        # Always release the pending dialog, even for unexpected worker errors.
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("Unconfirmed time registration: %s", type(exc).__name__)
+            self.signals.failed.emit(
+                "Could not confirm the registration. Check ClickUp before retrying "
+                "to avoid logging the same hours twice."
+            )
+        else:
+            self.signals.saved.emit(verified)
 
 
 class LogWorkDialog(QDialog):
@@ -108,10 +134,11 @@ class LogWorkDialog(QDialog):
         self.setWindowTitle(self.tr("Log Work"))
         self.installEventFilter(self)
         self.internal_close_flag = False
-        self.submit_thread_pool = QThreadPool()
+        self.submit_thread_pool = QThreadPool(self)
+        self.pending_registration: dict | None = None
 
         token = self.config_store.get("clickup_token", "")
-        list_ids = self.config_store.get("clickup_lists", DEFAULT_CLICKUP_LISTS)
+        list_ids = [row["id"] for row in self.config_store.get_clickup_lists()]
         try:
             self.cu_client = ClickUpClient(user_token=token)
             raw_issues = self.cu_client.get_relevant_issues(list_ids)
@@ -138,6 +165,10 @@ class LogWorkDialog(QDialog):
 
         popup = completer.popup()
         popup.setWindowFlags(Qt.WindowType.ToolTip)
+
+        self.description_edit = QLineEdit(self)
+        self.description_edit.setPlaceholderText(self.tr("Description (optional)"))
+        self.description_edit.setAccessibleName(self.tr("Description"))
 
         self.duration_selector = QComboBox()
         self.duration_selector.setEditable(True)
@@ -169,12 +200,19 @@ class LogWorkDialog(QDialog):
         snooze_menu.addAction(self.tr("Next Monday"), lambda: self._snooze(-2))
         snooze_button.setMenu(snooze_menu)
 
+        task_layout = QVBoxLayout()
+        task_layout.addWidget(self.issue_selector)
+        task_layout.addWidget(self.description_edit)
+
+        center = Qt.AlignmentFlag.AlignVCenter
         input_layout = QHBoxLayout()
-        input_layout.addWidget(snooze_button)
-        input_layout.addWidget(self.issue_selector)
-        input_layout.addWidget(self.duration_selector)
-        input_layout.addWidget(register_button)
-        input_layout.addWidget(cancel_button)
+        input_layout.addWidget(snooze_button, 0, center)
+        input_layout.addLayout(task_layout, 1)
+        input_layout.addWidget(self.duration_selector, 0, center)
+        input_layout.addWidget(register_button, 0, center)
+        input_layout.addWidget(cancel_button, 0, center)
+        QWidget.setTabOrder(self.issue_selector, self.description_edit)
+        QWidget.setTabOrder(self.description_edit, self.duration_selector)
 
         self.toggle_history_button = QToolButton()
         self.toggle_history_button.setText("Registration history")
@@ -211,7 +249,10 @@ class LogWorkDialog(QDialog):
         base_layout.addLayout(input_layout)
         base_layout.addWidget(self.toggle_history_button)
         base_layout.addWidget(self.log_widget)
-        base_layout.addStretch(1)
+        base_layout.setSizeConstraints(
+            QLayout.SizeConstraint.SetDefaultConstraint,
+            QLayout.SizeConstraint.SetFixedSize,
+        )
         self.setLayout(base_layout)
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
         self.show()
@@ -228,12 +269,10 @@ class LogWorkDialog(QDialog):
         if checked:
             self.toggle_history_button.setArrowType(Qt.ArrowType.DownArrow)
             self.toggle_history_button.setText("")
-            self.log_widget.setVisible(True)
         else:
             self.toggle_history_button.setArrowType(Qt.ArrowType.RightArrow)
             self.toggle_history_button.setText("Registration history")
-            self.log_widget.setVisible(False)
-            QTimer.singleShot(1, self.adjustSize)
+        self.log_widget.setVisible(checked)
 
     def internal_close(self):
         self.internal_close_flag = True
@@ -243,6 +282,8 @@ class LogWorkDialog(QDialog):
     def closeEvent(self, event: QCloseEvent) -> None:
         LOG.debug("EventHandler: closeEvent")
         event.ignore()
+        if self.pending_registration is not None:
+            return
         if self.internal_close_flag:
             LOG.debug("EventHandler: closeEvent: Internal close. Not doing anything.")
             self.hide()
@@ -272,7 +313,7 @@ class LogWorkDialog(QDialog):
             LOG.debug("Ignoring keystroke")
             return True
         else:
-            return super(LogWorkDialog, self).eventFilter(widget, event)
+            return super().eventFilter(widget, event)
 
     def _snooze(self, duration: int) -> None:
         if duration > 0:
@@ -335,10 +376,26 @@ class LogWorkDialog(QDialog):
             LOG.debug("We were probably executed manually. Won't schedule.")
 
     def _register_action(self) -> None:
+        if self.pending_registration is not None:
+            return
         issue_id: str = self.issue_selector.currentData()
         issue_title: str = self.issue_selector.currentText()
+        if (
+            self.cu_client is None
+            or not issue_id
+            or issue_title
+            != self.issue_selector.itemText(self.issue_selector.currentIndex())
+        ):
+            QMessageBox.warning(
+                self,
+                self.tr("No task selected"),
+                self.tr("Choose a ClickUp task from the list."),
+            )
+            return
         try:
             decimal_hours = _parse_duration(self.duration_selector.currentText())
+            if decimal_hours <= 0:
+                raise ValueError("Duration must be positive.")
         except ValueError as e:
             QMessageBox.warning(
                 self,
@@ -351,27 +408,60 @@ class LogWorkDialog(QDialog):
             )
             return
 
-        if self.cu_client is not None:
-            self.submit_thread_pool.start(
-                Worker(self.cu_client.submit_time_registration, issue_id, decimal_hours)
-            )
-        else:
-            LOG.warning("No ClickUp client available; skipping time submission.")
-
-        registration_history = self.config_store.get("registration_history", [])
-        registration_history.append(
-            {
-                "datetime": str(pendulum.now()),
-                "issue_id": issue_id,
-                "issue_title": issue_title,
-                "time_spent": decimal_hours,
-            }
+        worker = RegistrationWorker(
+            self.cu_client,
+            issue_id,
+            decimal_hours,
+            self.description_edit.text().strip() or None,
         )
-        registration_history = registration_history[-5:]
-        self.config_store.set("registration_history", registration_history)
-        self.config_store.set("last_registration_issue_id", issue_id)
-        self._schedule_next_run()
-        self.close()
+        worker.signals.saved.connect(self._registration_saved)
+        worker.signals.failed.connect(self._registration_failed)
+        self.pending_registration = {
+            "datetime": str(pendulum.now()),
+            "issue_id": issue_id,
+            "issue_title": issue_title,
+            "time_spent": decimal_hours,
+        }
+        self.setEnabled(False)
+        self.submit_thread_pool.start(worker)
+
+    @Slot(str)
+    def _registration_failed(self, message: str) -> None:
+        self.pending_registration = None
+        self.setEnabled(True)
+        QMessageBox.warning(
+            self, self.tr("Registration failed or unconfirmed"), message
+        )
+
+    @Slot(bool)
+    def _registration_saved(self, note_verified: bool) -> None:
+        record = self.pending_registration
+        if record is None:
+            return
+        self.setEnabled(True)
+        warnings = []
+        if not note_verified:
+            warnings.append(
+                self.tr(
+                    "ClickUp did not confirm the description. Check the existing entry and "
+                    "edit it if needed. Do not register the hours again."
+                )
+            )
+        try:
+            history = self.config_store.get("registration_history", [])
+            self.config_store.set("registration_history", [*history[-4:], record])
+            self.config_store.set("last_registration_issue_id", record["issue_id"])
+            self._schedule_next_run()
+        except OSError:
+            warnings.append(
+                self.tr("Could not save local history or reminder settings.")
+            )
+        if warnings:
+            QMessageBox.warning(
+                self, self.tr("Hours registered in ClickUp"), "\n".join(warnings)
+            )
+        self.pending_registration = None
+        self.hide()
 
     def _cancel_action(self) -> None:
         self._schedule_next_run()
@@ -400,7 +490,7 @@ class SystemTrayIcon(QSystemTrayIcon):
         settings_item.triggered.connect(self._settings_action)
 
         exit_ = self.main_menu.addAction(self.tr("Exit"))
-        exit_.triggered.connect(sys.exit)
+        exit_.triggered.connect(self._exit_action)
         exit_.setIcon(QIcon(resolve_icon("exit.png")))
 
         self.main_menu.addSeparator()
@@ -426,10 +516,21 @@ class SystemTrayIcon(QSystemTrayIcon):
         self._settings_dialog = Configuration(self.config_store, self._parent_widget)
         self._settings_dialog.show()
 
+    def _exit_action(self) -> None:
+        if (
+            self._logwork_dialog is None
+            or self._logwork_dialog.pending_registration is None
+        ):
+            QApplication.quit()
+
     def _log_work(self) -> None:
         LOG.debug("Open LogWorkDialog.")
 
         if self._logwork_dialog is not None:
+            if self._logwork_dialog.pending_registration is not None:
+                self._logwork_dialog.raise_()
+                self._logwork_dialog.activateWindow()
+                return
             self._logwork_dialog.internal_close()
             self._logwork_dialog.destroy()
         self._logwork_dialog = LogWorkDialog(self.config_store, self._parent_widget)

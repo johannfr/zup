@@ -4,7 +4,7 @@ ClickUp client for fetching tasks and registering time.
 The ClickUpClient class is the primary interface used by the application.
 It mirrors the interface of the old TargetProcessClient:
   - get_relevant_issues(list_ids) -> list of {"id": str, "name": str}
-  - submit_time_registration(issue_id, decimal_hours)
+  - submit_time_registration(issue_id, decimal_hours, description=None)
 
 Time is expressed in decimal hours throughout the application (e.g. 0.5 = 30 min).
 The client converts to milliseconds when calling the ClickUp API.
@@ -13,11 +13,11 @@ The user token is passed at construction time. The caller (zup.py) is responsibl
 for reading it from ConfigStore. This module has no knowledge of ConfigStore.
 """
 
-import json
 import logging
+import time
 
+import requests
 from clickup_python_sdk.api import ClickupClient
-from clickup_python_sdk.clickupobjects.task import Task
 
 LOG = logging.getLogger(__name__)
 
@@ -27,6 +27,14 @@ _DECIMAL_HOURS_TO_MS = 3600 * 1000
 
 
 _NOT_FETCHED = object()  # sentinel distinguishing "not yet fetched" from None
+
+
+class RegistrationRejected(Exception):
+    """The request was not sent or ClickUp rejected it."""
+
+
+class RegistrationUnconfirmed(Exception):
+    """The request might have succeeded. Never retry automatically."""
 
 
 class ClickUpClient:
@@ -243,24 +251,57 @@ class ClickUpClient:
 
         return result
 
-    def submit_time_registration(self, issue_id: str, decimal_hours: float) -> None:
-        """
-        Track time on the given ClickUp task.
+    def submit_time_registration(
+        self, issue_id: str, decimal_hours: float, description: str | None = None
+    ) -> bool:
+        """Create one entry. Return False only if hours are confirmed but the note isn't."""
+        duration = int(decimal_hours * _DECIMAL_HOURS_TO_MS)
+        if not issue_id or duration <= 0:
+            raise RegistrationRejected("Select a task and enter a positive duration.")
+        team_id = self._get_team_id()
+        if not team_id:
+            raise RegistrationRejected(
+                "No ClickUp workspace found. Check your settings."
+            )
 
-        Args:
-            issue_id: ClickUp task ID string.
-            decimal_hours: Time spent expressed as decimal hours (e.g. 1.5 = 90 min).
-        """
-        LOG.debug(
-            "Submitting time registration: task=%s, decimal_hours=%s",
-            issue_id,
-            decimal_hours,
-        )
-        self._get_client()  # ensure the SDK singleton is initialised
-        milliseconds = int(decimal_hours * _DECIMAL_HOURS_TO_MS)
-        task = Task(id=issue_id)
-        task.track_time(time=milliseconds)
-        LOG.debug("Time registration submitted.")
+        payload = {
+            "tid": issue_id,
+            "start": time.time_ns() // 1_000_000,
+            "duration": duration,
+        }
+        if description:
+            payload["description"] = description
+
+        # Task.track_time uses the legacy endpoint, which discards descriptions.
+        # The SDK request helper has no timeout; never retry this POST automatically.
+        try:
+            response = requests.post(
+                f"https://api.clickup.com/api/v2/team/{team_id}/time_entries",
+                headers={"Authorization": self._user_token},
+                json=payload,
+                timeout=(10, 60),
+                allow_redirects=False,
+            )
+            status = response.status_code
+            if 400 <= status < 500 and status != 408:
+                raise RegistrationRejected(
+                    f"ClickUp rejected the registration (HTTP {status})."
+                )
+            if not 200 <= status < 300:
+                raise RegistrationUnconfirmed()
+            body = response.json()
+        except (requests.RequestException, ValueError) as exc:
+            raise RegistrationUnconfirmed() from exc
+
+        # ClickUp may wrap the created entry in `data` or return it directly.
+        entry = body.get("data", body) if isinstance(body, dict) else None
+        if not isinstance(entry, dict):
+            raise RegistrationUnconfirmed()
+        task = entry.get("task") or {}
+        returned_id = entry.get("tid") or task.get("id")
+        if str(returned_id) != issue_id or str(entry.get("duration")) != str(duration):
+            raise RegistrationUnconfirmed()
+        return not description or entry.get("description") == description
 
     def get_workspace_tree(self) -> list[dict]:
         """
@@ -350,7 +391,7 @@ if __name__ == "__main__":
             "No ClickUp token configured. Set it via the Zup settings dialog."
         )
 
-    list_ids: list[str] = _store.get("clickup_lists", [])
+    list_ids = [record["id"] for record in _store.get_clickup_lists()]
     if not list_ids:
         raise SystemExit(
             "No ClickUp lists configured. Add lists via the Zup settings dialog."

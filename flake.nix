@@ -46,6 +46,7 @@
             click
             pendulum
             pyside6
+            requests
             clickup-python-sdk
           ];
         };
@@ -60,6 +61,7 @@
                 click
                 pendulum
                 pyside6
+                requests
                 clickup-python-sdk
               ]))
             pkgs.pyright
