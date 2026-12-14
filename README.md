@@ -31,7 +31,11 @@ entry in ClickUp instead of registering it again.
 The window can be snoozed if you are not ready to log time. Closing it with the
 window manager's close button also snoozes it for 15 minutes.
 
-![zup-log-work-window](https://raw.githubusercontent.com/johannfr/zup/assets/log-work.png)
+<img src="https://raw.githubusercontent.com/johannfr/zup/assets/log-work.png" width="802" alt="Log Work with a selected task, description and duration">
+
+Expand **Registration history** to see the five most recent local registrations.
+
+<img src="https://raw.githubusercontent.com/johannfr/zup/assets/log-work-history.png" width="802" alt="Log Work with registration history expanded">
 
 ### Settings window
 
@@ -41,7 +45,7 @@ window manager's close button also snoozes it for 15 minutes.
   then save. Both are text codes (for example `001` and `TP1`). Existing list
   selections are retained. You can still log hours while either code is **Not set**.
 
-![zup-log-settings-window](https://raw.githubusercontent.com/johannfr/zup/assets/configuration.png)
+<img src="https://raw.githubusercontent.com/johannfr/zup/assets/configuration.png" width="612" alt="Settings with per-list Verk and Verkhluti codes and scheduled reminders">
 
 ### List browser
 
@@ -49,7 +53,10 @@ Clicking **Add list...** in the settings window opens a tree view of your ClickU
 workspace, organised by space and folder. This list can take a **LONG** time to populate,
 please be patient. Expand the nodes to find the lists you want and tick their checkbox and then press **OK**.
 
-![zup-list-browser](https://raw.githubusercontent.com/johannfr/zup/assets/configuration-lists.png)
+<img src="https://raw.githubusercontent.com/johannfr/zup/assets/configuration-lists.png" width="452" alt="ClickUp list browser with three lists selected">
+
+<!-- Regenerate from the repo root with `python -m scripts.screenshots` for a
+     preview in build/screenshots, or pass an assets worktree as the output directory. -->
 
 ### Monthly timesheet export
 
