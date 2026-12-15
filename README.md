@@ -17,7 +17,7 @@ and add the lists you want to pull tasks from.
 The application runs in the system tray. Right-clicking the icon gives you options
 to log work, open settings, or quit.
 
-![zup-system-tray](https://raw.githubusercontent.com/johannfr/zup/assets/system-tray.png)
+![zup-system-tray](docs/screenshots/system-tray.png)
 
 ### Log-work window
 
@@ -32,11 +32,11 @@ entry in ClickUp instead of registering it again.
 The window can be snoozed if you are not ready to log time. Closing it with the
 window manager's close button also snoozes it for 15 minutes.
 
-<img src="https://raw.githubusercontent.com/johannfr/zup/assets/log-work.png" width="802" alt="Log Work with a selected task, description and duration">
+<img src="docs/screenshots/log-work.png" width="802" alt="Log Work with a selected task, description and duration">
 
 Expand **Registration history** to see the five most recent local registrations.
 
-<img src="https://raw.githubusercontent.com/johannfr/zup/assets/log-work-history.png" width="802" alt="Log Work with registration history expanded">
+<img src="docs/screenshots/log-work-history.png" width="802" alt="Log Work with registration history expanded">
 
 ### Settings window
 
@@ -46,7 +46,7 @@ Expand **Registration history** to see the five most recent local registrations.
   then save. Both are text codes (for example `001` and `TP1`). Existing list
   selections are retained. You can still log hours while either code is **Not set**.
 
-<img src="https://raw.githubusercontent.com/johannfr/zup/assets/configuration.png" width="612" alt="Settings with per-list Verk and Verkhluti codes and scheduled reminders">
+<img src="docs/screenshots/configuration.png" width="612" alt="Settings with per-list Verk and Verkhluti codes and scheduled reminders">
 
 ### List browser
 
@@ -54,10 +54,11 @@ Clicking **Add list...** in the settings window opens a tree view of your ClickU
 workspace, organised by space and folder. This list can take a **LONG** time to populate,
 please be patient. Expand the nodes to find the lists you want and tick their checkbox and then press **OK**.
 
-<img src="https://raw.githubusercontent.com/johannfr/zup/assets/configuration-lists.png" width="452" alt="ClickUp list browser with three lists selected">
+<img src="docs/screenshots/configuration-lists.png" width="452" alt="ClickUp list browser with three lists selected">
 
 <!-- Regenerate from the repo root with `python -m scripts.screenshots` for a
-     preview in build/screenshots, or pass an assets worktree as the output directory. -->
+     preview in build/screenshots, or `python -m scripts.screenshots docs/screenshots`
+     to update the dialog images. Capture the system tray separately. -->
 
 ### Monthly timesheet export
 
