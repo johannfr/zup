@@ -5,6 +5,17 @@ log time against your ClickUp tasks. Tasks are fetched from one or more ClickUp
 lists, grouped by list in the dropdown. Tasks of type Release are expanded into
 their direct subtasks.
 
+## Build and run with Nix
+
+From the repository root, run `nix run` to launch Zup, or `nix build` to
+build both `result/bin/zup` and `result/bin/zup-timesheet`.
+
+For development, enter `nix develop` (or use direnv with the included `.envrc`)
+and run `python -m unittest discover -s tests`. The flake provides Python and
+the runtime dependencies for both the development shell and the application.
+`flake.lock` pins the Nix inputs; `pyproject.toml` defines the Python package
+metadata, requirements, and entry points.
+
 ## Usage
 
 ### Setup
