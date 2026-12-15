@@ -17,7 +17,8 @@ import logging
 import time
 
 import requests
-from clickup_python_sdk.api import ClickupClient
+
+_API = "https://api.clickup.com/api/v2"
 
 LOG = logging.getLogger(__name__)
 
@@ -29,6 +30,10 @@ _DECIMAL_HOURS_TO_MS = 3600 * 1000
 _NOT_FETCHED = object()  # sentinel distinguishing "not yet fetched" from None
 
 
+class ClickUpError(RuntimeError):
+    """ClickUp could not return usable data for a read request."""
+
+
 class RegistrationRejected(Exception):
     """The request was not sent or ClickUp rejected it."""
 
@@ -38,39 +43,59 @@ class RegistrationUnconfirmed(Exception):
 
 
 class ClickUpClient:
-    """
-    Application-level ClickUp client.
-
-    Wraps the clickup_python_sdk and provides the interface expected by
-    the rest of the application.
-    """
+    """Application-level ClickUp API v2 client."""
 
     def __init__(self, user_token: str) -> None:
         self._user_token = user_token
-        self._client: ClickupClient | None = None
-        # Cached team ID (str) or None if workspace has no teams.
+        self._session = requests.Session()
+        self._session.headers.update({"Authorization": user_token})
         self._team_id: str | None | object = _NOT_FETCHED
-        # Cached numeric custom_item_id for the "Release" task type, or None.
         self._release_type_id: int | None | object = _NOT_FETCHED
 
-    def _get_client(self) -> ClickupClient:
-        """Lazily initialise the underlying SDK client (makes a network call)."""
-        if self._client is None:
-            self._client = ClickupClient.init(user_token=self._user_token)
-            user = self._client.TOKEN_USER
-            LOG.debug(
-                "Authorised as: %s (email=%s, id=%s)",
-                user["username"],
-                user["email"],
-                user["id"],
+    def close(self) -> None:
+        self._session.close()
+
+    def _get(self, route: str, **params) -> dict:
+        try:
+            response = self._session.get(
+                f"{_API}/{route}",
+                params=params,
+                timeout=(10, 60),
+                allow_redirects=False,
             )
-        return self._client
+        except requests.RequestException as exc:
+            raise ClickUpError("Could not reach ClickUp.") from exc
+        if response.status_code == 429:
+            raise ClickUpError("ClickUp rate limit reached. Try again later.")
+        if not 200 <= response.status_code < 300:
+            raise ClickUpError(f"ClickUp returned HTTP {response.status_code}.")
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ClickUpError("Invalid JSON from ClickUp.") from exc
+        if not isinstance(data, dict):
+            raise ClickUpError("Expected a JSON object from ClickUp.")
+        return data
+
+    def get_current_user(self) -> dict:
+        return self._get("user")["user"]
+
+    def get_time_entries(self, start_ms: int, end_ms: int, user_id: str) -> list[dict]:
+        team_id = self._get_team_id()
+        if not team_id:
+            raise ClickUpError("No workspace found for this token.")
+        return self._get(
+            f"team/{team_id}/time_entries",
+            start_date=str(start_ms),
+            end_date=str(end_ms),
+            assignee=user_id,
+        )["data"]
 
     def _get_team_id(self) -> str | None:
         """Return the first workspace/team ID, cached after the first call."""
         if self._team_id is not _NOT_FETCHED:
             return self._team_id  # type: ignore[return-value]
-        teams = self._get_client().get_teams()
+        teams = self._get("team")["teams"]
         if teams:
             LOG.debug("Available workspaces:")
             for team in teams:
@@ -87,21 +112,16 @@ class ClickUpClient:
         Return the numeric custom_item_id for the "Release" task type, or None.
 
         The result is fetched once per session and cached on the instance.
-        Requires the SDK singleton to be initialised before calling.
         """
         if self._release_type_id is not _NOT_FETCHED:
             return self._release_type_id  # type: ignore[return-value]
 
+        team_id = self._get_team_id()
+        if not team_id:
+            self._release_type_id = None
+            return None
         try:
-            team_id = self._get_team_id()
-            if not team_id:
-                self._release_type_id = None
-                return None
-            response = self._get_client().make_request(
-                method="GET", route=f"team/{team_id}/custom_item"
-            )
-            response_data: dict = response or {}  # type: ignore[assignment]
-            custom_items = response_data.get("custom_items", [])
+            custom_items = self._get(f"team/{team_id}/custom_item")["custom_items"]
             if custom_items:
                 LOG.debug("Custom task types in workspace:")
                 for item in custom_items:
@@ -134,13 +154,21 @@ class ClickUpClient:
         team_id = self._get_team_id()
         if not team_id:
             return []
-        response = self._get_client().make_request(
-            method="GET",
-            route=f"team/{team_id}/task",
-            params={"parent": parent_task_id},
-        )
-        response_data: dict = response or {}  # type: ignore[assignment]
-        return response_data.get("tasks", [])
+        return self._get_tasks(f"team/{team_id}/task", parent=parent_task_id)
+
+    def _get_tasks(self, route: str, **params) -> list[dict]:
+        """Both task endpoints return at most 100 tasks per zero-based page."""
+        tasks = []
+        page = 0
+        while True:
+            response = self._get(route, page=page, **params)
+            batch = response["tasks"]
+            if not isinstance(batch, list):
+                raise ClickUpError("Expected a task list from ClickUp.")
+            tasks.extend(batch)
+            if not batch or response.get("last_page", len(batch) < 100):
+                return tasks
+            page += 1
 
     def get_relevant_issues(self, list_ids: list[str]) -> list[dict]:
         """
@@ -163,20 +191,15 @@ class ClickUpClient:
               "list_name" (str) – name of the ClickUp list the task came from
             in the order they were encountered across lists.
         """
-        from clickup_python_sdk.clickupobjects.list import List as CUList
-
-        self._get_client()  # ensure the SDK singleton is initialised
         release_type_id = self._get_release_type_id()
         seen_ids: set[str] = set()
         result: list[dict] = []
 
         for list_id in list_ids:
             try:
-                cu_list = CUList(id=list_id)
-                cu_list.get()  # populates list metadata, including "name"
-                list_name: str = cu_list["name"] if "name" in cu_list else list_id
-                tasks = cu_list.get_tasks(
-                    params={"subtasks": "false", "include_closed": "false"}
+                list_name = self._get(f"list/{list_id}").get("name", list_id)
+                tasks = self._get_tasks(
+                    f"list/{list_id}/task", subtasks="false", include_closed="false"
                 )
                 LOG.debug(
                     "List '%s' (%s): fetched %d task(s)", list_name, list_id, len(tasks)
@@ -190,7 +213,7 @@ class ClickUpClient:
                         continue
 
                     task_id = task["id"]
-                    custom_item_id = task._data.get("custom_item_id")
+                    custom_item_id = task.get("custom_item_id")
 
                     # Release tasks: expand into direct subtasks instead.
                     if (
@@ -211,7 +234,7 @@ class ClickUpClient:
                                 result.append(
                                     {
                                         "id": sub_id,
-                                        "custom_id": subtask["custom_id"],
+                                        "custom_id": subtask.get("custom_id"),
                                         "name": subtask["name"],
                                         "list_name": list_name,
                                     }
@@ -236,7 +259,7 @@ class ClickUpClient:
                     result.append(
                         {
                             "id": task_id,
-                            "custom_id": task["custom_id"],
+                            "custom_id": task.get("custom_id"),
                             "name": task["name"],
                             "list_name": list_name,
                         }
@@ -272,11 +295,10 @@ class ClickUpClient:
         if description:
             payload["description"] = description
 
-        # Task.track_time uses the legacy endpoint, which discards descriptions.
-        # The SDK request helper has no timeout; never retry this POST automatically.
+        # Never retry this POST automatically: a timeout may follow a successful write.
         try:
             response = requests.post(
-                f"https://api.clickup.com/api/v2/team/{team_id}/time_entries",
+                f"{_API}/team/{team_id}/time_entries",
                 headers={"Authorization": self._user_token},
                 json=payload,
                 timeout=(10, 60),
@@ -322,13 +344,12 @@ class ClickUpClient:
               }
             ]
         """
-        teams = self._get_client().get_teams()
-        if not teams:
+        team_id = self._get_team_id()
+        if not team_id:
             return []
-        team = teams[0]
 
         spaces_result = []
-        for space in team.get_spaces():
+        for space in self._get(f"team/{team_id}/space")["spaces"]:
             space_entry: dict = {
                 "id": space["id"],
                 "name": space["name"],
@@ -338,7 +359,7 @@ class ClickUpClient:
 
             # Folderless lists directly in the space
             try:
-                for lst in space.get_lists():
+                for lst in self._get(f"space/{space['id']}/list")["lists"]:
                     space_entry["lists"].append({"id": lst["id"], "name": lst["name"]})
             except Exception:
                 LOG.exception(
@@ -347,14 +368,14 @@ class ClickUpClient:
 
             # Folders and their lists
             try:
-                for folder in space.get_folders():
+                for folder in self._get(f"space/{space['id']}/folder")["folders"]:
                     folder_entry: dict = {
                         "id": folder["id"],
                         "name": folder["name"],
                         "lists": [],
                     }
                     try:
-                        for lst in folder.get_lists():
+                        for lst in self._get(f"folder/{folder['id']}/list")["lists"]:
                             folder_entry["lists"].append(
                                 {"id": lst["id"], "name": lst["name"]}
                             )

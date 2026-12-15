@@ -15,8 +15,6 @@
       system: let
         pkgs = nixpkgs.legacyPackages.${system};
 
-        clickup-python-sdk = python.pkgs.callPackage ./nix/clickup-python-sdk.nix {};
-
         project = (builtins.fromTOML (builtins.readFile ./pyproject.toml)).project;
         python = pkgs.python3;
         pythonDeps = with python.pkgs; [
@@ -25,7 +23,6 @@
           pendulum
           pyside6
           requests
-          clickup-python-sdk
         ];
 
         zup = python.pkgs.buildPythonApplication {

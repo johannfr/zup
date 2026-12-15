@@ -65,12 +65,7 @@ def fetch_timesheet(
           "total_hours": float
         }
     """
-    sdk_client = client._get_client()
-    team_id = client._get_team_id()
-    if not team_id:
-        raise RuntimeError("No workspace found for this token.")
-
-    user = sdk_client.TOKEN_USER
+    user = client.get_current_user()
     user_name: str = user["username"]
     user_id: str = str(user["id"])
 
@@ -83,17 +78,7 @@ def fetch_timesheet(
         month,
     )
 
-    response = sdk_client.make_request(
-        method="GET",
-        route=f"team/{team_id}/time_entries",
-        params={
-            "start_date": str(start_ms),
-            "end_date": str(end_ms),
-            "assignee": user_id,
-        },
-    )
-    response_data: dict = response or {}  # type: ignore[assignment]
-    entries = response_data.get("data", [])
+    entries = client.get_time_entries(start_ms, end_ms, user_id)
     LOG.debug("Received %d raw time entr(ies)", len(entries))
 
     lists_by_id = {str(item["id"]): item for item in clickup_lists or []}
@@ -212,6 +197,8 @@ def main(year: int, month: int) -> None:
         sheet = fetch_timesheet(client, year, month, config.get_clickup_lists())
     except Exception as exc:
         raise click.ClickException(str(exc)) from exc
+    finally:
+        client.close()
 
     json.dump(sheet, sys.stdout, indent=2, ensure_ascii=False)
     sys.stdout.write("\n")

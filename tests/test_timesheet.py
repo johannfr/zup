@@ -9,20 +9,16 @@ from zup.timesheet import fetch_timesheet, main
 class TimesheetTest(unittest.TestCase):
     def test_exports_custom_id_without_changing_hour_totals(self):
         client = Mock()
-        client._get_team_id.return_value = "workspace"
-        sdk = client._get_client.return_value
-        sdk.TOKEN_USER = {"username": "tester", "id": 1}
+        client.get_current_user.return_value = {"username": "tester", "id": 1}
         tasks = [
             {"id": "abc", "name": "Feature"},
             {"id": "abc", "name": "Feature", "custom_id": "DEV-10040"},
             {"id": "xyz", "name": "Other", "custom_id": None},
         ]
-        sdk.make_request.return_value = {
-            "data": [
-                {"task": task, "start": "1736942400000", "duration": "1800000"}
-                for task in tasks
-            ]
-        }
+        client.get_time_entries.return_value = [
+            {"task": task, "start": "1736942400000", "duration": "1800000"}
+            for task in tasks
+        ]
 
         sheet = fetch_timesheet(client, 2025, 1)
 
@@ -37,9 +33,8 @@ class TimesheetTest(unittest.TestCase):
 
     def test_groups_by_normalized_list_and_retains_unmapped_hours(self):
         client = Mock()
-        sdk = client._get_client.return_value
-        sdk.TOKEN_USER = {"username": "tester", "id": 1}
-        sdk.make_request.return_value = {"data": [
+        client.get_current_user.return_value = {"username": "tester", "id": 1}
+        client.get_time_entries.return_value = [
             {
                 "task": {"id": "abc", "name": "Feature", "custom_id": "DEV-1"},
                 "task_location": {"list_id": list_id},
@@ -48,7 +43,7 @@ class TimesheetTest(unittest.TestCase):
                 "description": f"Note {i}",
             }
             for i, list_id in enumerate([123, "456", "123", 789, None])
-        ]}
+        ]
         lists = [
             {"id": "123", "name": "First", "verk": "01", "verkhluti": "02"},
             {"id": "456", "name": "Second", "verk": "", "verkhluti": "03"},
@@ -84,9 +79,7 @@ class TimesheetTest(unittest.TestCase):
 
     def test_collects_nonblank_entry_descriptions_per_task_and_day(self):
         client = Mock()
-        client._get_team_id.return_value = "workspace"
-        sdk = client._get_client.return_value
-        sdk.TOKEN_USER = {"username": "tester", "id": 1}
+        client.get_current_user.return_value = {"username": "tester", "id": 1}
         first_day = 1736942400000
         next_day = first_day + 86400000
 
@@ -98,7 +91,7 @@ class TimesheetTest(unittest.TestCase):
                 "description": note,
             }
 
-        sdk.make_request.return_value = {"data": [
+        client.get_time_entries.return_value = [
             entry("abc", first_day, "  Design  "),
             entry("xyz", first_day, None),
             entry("abc", next_day, "Review"),
@@ -106,7 +99,7 @@ class TimesheetTest(unittest.TestCase):
             entry("abc", first_day, "Design"),
             entry("xyz", first_day, " \t"),
             entry("xyz", first_day, "Still running", duration=-1),
-        ]}
+        ]
 
         sheet = fetch_timesheet(client, 2025, 1)
 

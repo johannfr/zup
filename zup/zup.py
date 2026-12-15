@@ -141,6 +141,7 @@ class LogWorkDialog(QDialog):
         list_ids = [row["id"] for row in self.config_store.get_clickup_lists()]
         try:
             self.cu_client = ClickUpClient(user_token=token)
+            self.destroyed.connect(self.cu_client.close)
             raw_issues = self.cu_client.get_relevant_issues(list_ids)
         except Exception:
             LOG.exception("Failed to initialise ClickUp client or fetch issues")

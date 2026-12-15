@@ -75,7 +75,10 @@ class _TreeLoaderThread(QThread):
             from zup.clickup_client import ClickUpClient
 
             client = ClickUpClient(user_token=self._user_token)
-            tree = client.get_workspace_tree()
+            try:
+                tree = client.get_workspace_tree()
+            finally:
+                client.close()
             self.finished.emit(tree)
         except Exception as exc:
             self.error.emit(str(exc))

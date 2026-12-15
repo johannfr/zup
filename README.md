@@ -19,9 +19,8 @@ metadata, requirements, and entry points.
 Run `nix flake update` to refresh the pinned inputs, then `nix build` and
 `nix develop -c python -m unittest discover -s tests` before committing the
 lock file. This follows the stable release selected in `flake.nix`; change
-`nixos-26.11` there when moving to a new release. The ClickUp SDK is not in
-Nixpkgs, so its PyPI version and wheel hash are maintained separately in
-`nix/clickup-python-sdk.nix`.
+`nixos-26.11` there when moving to a new release. All Python runtime
+dependencies come from Nixpkgs.
 
 ## Usage
 
