@@ -666,7 +666,6 @@ def main() -> None:
     root_widget = QWidget()
     tray_icon = SystemTrayIcon(QIcon(resolve_icon("zup.png")), root_widget)
     tray_icon.show()
-    tray_icon.showMessage("'zup", app.tr("I'm here in case you need me."))
     sys.exit(app.exec())
 
 
