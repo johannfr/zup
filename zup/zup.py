@@ -7,7 +7,7 @@ import os
 import re
 import signal
 import sys
-from typing import Optional, cast
+from typing import cast
 
 import pendulum
 from PySide6.QtCore import (
@@ -86,6 +86,33 @@ def _parse_duration(text: str) -> float:
     return total
 
 
+class TaskFetchSignals(QObject):
+    finished = Signal(object, list)
+
+
+class TaskFetchWorker(QRunnable):
+    def __init__(self, token: str, list_ids: list[str]) -> None:
+        super().__init__()
+        self.signals = TaskFetchSignals()
+        self.token = token
+        self.list_ids = list_ids
+
+    @Slot()
+    def run(self) -> None:
+        client = None
+        try:
+            client = ClickUpClient(user_token=self.token)
+            issues = client.get_relevant_issues(self.list_ids)
+        except Exception:
+            LOG.exception("Failed to fetch ClickUp tasks")
+            if client is not None:
+                client.close()
+            self.signals.finished.emit(None, [])
+        else:
+            # Hand off the client with its cached workspace for registration.
+            self.signals.finished.emit(client, issues)
+
+
 class RegistrationSignals(QObject):
     saved = Signal(bool)
     failed = Signal(str)
@@ -127,7 +154,11 @@ class LogWorkDialog(QDialog):
     """
 
     def __init__(
-        self, config_store: ConfigStore, parent: Optional[QWidget] = None
+        self,
+        config_store: ConfigStore,
+        client: ClickUpClient | None,
+        raw_issues: list[dict],
+        parent: QWidget | None = None,
     ) -> None:
         QDialog.__init__(self, parent)
         self.config_store = config_store
@@ -137,16 +168,9 @@ class LogWorkDialog(QDialog):
         self.submit_thread_pool = QThreadPool(self)
         self.pending_registration: dict | None = None
 
-        token = self.config_store.get("clickup_token", "")
-        list_ids = [row["id"] for row in self.config_store.get_clickup_lists()]
-        try:
-            self.cu_client = ClickUpClient(user_token=token)
-            self.destroyed.connect(self.cu_client.close)
-            raw_issues = self.cu_client.get_relevant_issues(list_ids)
-        except Exception:
-            LOG.exception("Failed to initialise ClickUp client or fetch issues")
-            self.cu_client = None
-            raw_issues = []
+        self.cu_client = client
+        if client is not None:
+            self.destroyed.connect(client.close)
 
         self.issue_selector = QComboBox(self)
         self.issue_selector.setEditable(True)
@@ -263,6 +287,7 @@ class LogWorkDialog(QDialog):
         )
         self.setLayout(base_layout)
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+        self.description_edit.setFocus()
         self.show()
 
         # Center the dialog on the screen
@@ -481,12 +506,14 @@ class SystemTrayIcon(QSystemTrayIcon):
     Create a system-tray icon for Zup and add our very basic menu to it.
     """
 
-    def __init__(self, icon: QIcon, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, icon: QIcon, parent: QWidget | None = None) -> None:
         QSystemTrayIcon.__init__(self, icon, parent)
         self._parent_widget = parent
         self.config_store = ConfigStore()
-        self._logwork_dialog: Optional[LogWorkDialog] = None
-        self._settings_dialog: Optional[Configuration] = None
+        self._logwork_dialog: LogWorkDialog | None = None
+        self._fetch_pool = QThreadPool(self)
+        self._pending_fetch: tuple[str, list[str]] | None = None
+        self._settings_dialog: Configuration | None = None
         self.setToolTip(self.tr("Log work to ClickUp"))
         self.main_menu = QMenu(parent)
         log_work_item = self.main_menu.addAction(self.tr("Log work now"))
@@ -531,17 +558,46 @@ class SystemTrayIcon(QSystemTrayIcon):
         ):
             QApplication.quit()
 
-    def _log_work(self) -> None:
-        LOG.debug("Open LogWorkDialog.")
+    def _task_settings(self) -> tuple[str, list[str]]:
+        token = self.config_store.get("clickup_token", "")
+        list_ids = [row["id"] for row in self.config_store.get_clickup_lists()]
+        return token, list_ids
 
+    def _log_work(self) -> None:
+        if self._pending_fetch is not None:
+            return
         if self._logwork_dialog is not None:
             if self._logwork_dialog.pending_registration is not None:
                 self._logwork_dialog.raise_()
                 self._logwork_dialog.activateWindow()
                 return
             self._logwork_dialog.internal_close()
-            self._logwork_dialog.destroy()
-        self._logwork_dialog = LogWorkDialog(self.config_store, self._parent_widget)
+            self._logwork_dialog.deleteLater()
+            self._logwork_dialog = None
+
+        settings = self._task_settings()
+        if not settings[0]:
+            if self._settings_dialog is None or not self._settings_dialog.isVisible():
+                self._settings_action()
+            return
+        self._pending_fetch = settings
+        worker = TaskFetchWorker(*settings)
+        worker.signals.finished.connect(self._tasks_ready)
+        self._fetch_pool.start(worker)
+
+    @Slot(object, list)
+    def _tasks_ready(self, client: ClickUpClient | None, issues: list[dict]) -> None:
+        settings = self._pending_fetch
+        self._pending_fetch = None
+        # Settings may have been saved while ClickUp was responding.
+        if settings != self._task_settings():
+            if client is not None:
+                client.close()
+            self._log_work()
+            return
+        self._logwork_dialog = LogWorkDialog(
+            self.config_store, client, issues, self._parent_widget
+        )
 
     def _timer_tick(self) -> None:
         if self._logwork_dialog is not None and self._logwork_dialog.isVisible():

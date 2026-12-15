@@ -9,7 +9,6 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QDialog, QTreeWidgetItemIterator
 
-from zup.clickup_client import ClickUpClient
 from zup.config_store import ConfigStore
 from zup.configuration import Configuration, ListPickerDialog, _TreeLoaderThread
 from zup.zup import LogWorkDialog
@@ -154,8 +153,7 @@ def main() -> None:
     app.setFont(QFont("Noto Sans", 10))
     config = sample_config()
 
-    with patch.object(ClickUpClient, "get_relevant_issues", return_value=[ISSUE]):
-        work = LogWorkDialog(config)
+    work = LogWorkDialog(config, None, [ISSUE])
     work.resize(770, work.height())
     work.duration_selector.setCurrentText("2 h")
     work.description_edit.setText("Added filters and tested keyboard shortcuts")

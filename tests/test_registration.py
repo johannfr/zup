@@ -32,11 +32,7 @@ class RegistrationTest(unittest.TestCase):
             ],
         }.get
         self.config.get_clickup_lists.return_value = [{"id": "123", "name": "Work"}]
-        with patch.object(
-            ClickUpClient, "get_relevant_issues", return_value=[issue]
-        ) as fetch:
-            self.dialog = LogWorkDialog(self.config)
-            fetch.assert_called_once_with(["123"])
+        self.dialog = LogWorkDialog(self.config, ClickUpClient("test"), [issue])
         self.dialog.cu_client._team_id = "workspace"
         self.dialog.description_edit.setText("  Tested login  ")
         self.warning = self.enterContext(patch.object(QMessageBox, "warning"))
@@ -61,8 +57,8 @@ class RegistrationTest(unittest.TestCase):
 
     def test_ctrl_return_submits_from_description_but_plain_enter_does_not(self):
         field = self.dialog.description_edit
-        field.setFocus()
         self.app.processEvents()
+        self.assertTrue(field.hasFocus())
         QTest.keyClick(field, Qt.Key.Key_Return)
         QTest.keyClick(field, Qt.Key.Key_Enter, Qt.KeyboardModifier.KeypadModifier)
         self.assertIsNone(self.dialog.pending_registration)
@@ -101,7 +97,7 @@ class RegistrationTest(unittest.TestCase):
         self.dialog._register_action()
         self.dialog._register_action()
         self.dialog.close()
-        tray = Mock(_logwork_dialog=self.dialog)
+        tray = Mock(_logwork_dialog=self.dialog, _pending_fetch=None)
         with patch("zup.zup.LogWorkDialog") as replacement:
             SystemTrayIcon._log_work(tray)
             replacement.assert_not_called()

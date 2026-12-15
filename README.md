@@ -38,6 +38,10 @@ to log work, open settings, or quit.
 
 ### Log-work window
 
+Zup loads tasks in the background before opening the dialog. The description
+field has focus so you can start typing immediately. Press **Shift+Tab** to
+change the selected task.
+
 The dropdown shows all non-terminal tasks from your configured lists. Each entry
 is prefixed with the list name. Select a task, optionally enter a description,
 select a duration, and click **Register** or press **Ctrl+Enter**. Pressing
