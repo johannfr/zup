@@ -7,7 +7,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
-from zup.zup import SystemTrayIcon
+from zup.zup import SystemTrayIcon, resolve_icon
 
 ISSUE = {"name": "Fix login", "id": "abc", "custom_id": "DEV-1"}
 
@@ -25,7 +25,8 @@ class TaskFetchTest(unittest.TestCase):
         self.config.get_clickup_lists.return_value = [{"id": "123"}]
         self.client = self.enterContext(patch("zup.zup.ClickUpClient"))
         with patch("zup.zup.ConfigStore", return_value=self.config):
-            self.tray = SystemTrayIcon(QIcon())
+            self.idle = QIcon(resolve_icon("zup.png"))
+            self.tray = SystemTrayIcon(self.idle)
         self.tray.wake_timer.stop()
 
     def tearDown(self):
@@ -39,6 +40,10 @@ class TaskFetchTest(unittest.TestCase):
     def finish(self):
         self.assertTrue(self.tray._fetch_pool.waitForDone(5000))
         self.app.processEvents()
+        if self.tray._pending_fetch is None:
+            self.assertEqual(self.tray.icon().cacheKey(), self.idle.cacheKey())
+        else:
+            self.assertNotEqual(self.tray.icon().cacheKey(), self.idle.cacheKey())
 
     def test_fetch_keeps_gui_responsive_and_coalesces_reminders(self):
         started = threading.Event()
@@ -54,6 +59,9 @@ class TaskFetchTest(unittest.TestCase):
         try:
             self.tray._log_work()
             self.assertTrue(started.wait(2))
+            expected = QIcon(resolve_icon("fetching.png")).pixmap(24).toImage()
+            self.assertFalse(expected.isNull())
+            self.assertEqual(self.tray.icon().pixmap(24).toImage(), expected)
             self.settings["next_run"] = ""
             self.tray._timer_tick()
             self.tray._log_work()

@@ -31,7 +31,8 @@ and add the lists you want to pull tasks from.
 
 ### System tray icon
 
-The application runs in the system tray. Right-clicking the icon gives you options
+The tray icon shows a blue circular arrow while Zup loads tasks from ClickUp.
+The green plus returns when loading finishes. Right-clicking the icon gives you options
 to log work, open settings, or quit.
 
 ![zup-system-tray](docs/screenshots/system-tray.png)

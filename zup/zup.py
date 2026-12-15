@@ -508,6 +508,8 @@ class SystemTrayIcon(QSystemTrayIcon):
 
     def __init__(self, icon: QIcon, parent: QWidget | None = None) -> None:
         QSystemTrayIcon.__init__(self, icon, parent)
+        self._idle_icon = icon
+        self._fetching_icon = QIcon(resolve_icon("fetching.png"))
         self._parent_widget = parent
         self.config_store = ConfigStore()
         self._logwork_dialog: LogWorkDialog | None = None
@@ -577,10 +579,12 @@ class SystemTrayIcon(QSystemTrayIcon):
 
         settings = self._task_settings()
         if not settings[0]:
+            self.setIcon(self._idle_icon)
             if self._settings_dialog is None or not self._settings_dialog.isVisible():
                 self._settings_action()
             return
         self._pending_fetch = settings
+        self.setIcon(self._fetching_icon)
         worker = TaskFetchWorker(*settings)
         worker.signals.finished.connect(self._tasks_ready)
         self._fetch_pool.start(worker)
@@ -595,6 +599,7 @@ class SystemTrayIcon(QSystemTrayIcon):
                 client.close()
             self._log_work()
             return
+        self.setIcon(self._idle_icon)
         self._logwork_dialog = LogWorkDialog(
             self.config_store, client, issues, self._parent_widget
         )
