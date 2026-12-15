@@ -30,40 +30,38 @@
           ];
         };
 
-        zup = pkgs.python3Packages.buildPythonApplication {
-          pname = "zup";
-          version = "0.1.0";
+        project = (builtins.fromTOML (builtins.readFile ./pyproject.toml)).project;
+        python = pkgs.python3;
+        pythonDeps = with python.pkgs; [
+          appdirs
+          click
+          pendulum
+          pyside6
+          requests
+          clickup-python-sdk
+        ];
+
+        zup = python.pkgs.buildPythonApplication {
+          pname = project.name;
+          inherit (project) version;
           pyproject = true;
 
           src = ./.;
 
-          build-system = with pkgs.python3Packages; [
-            hatchling
-          ];
+          build-system = [python.pkgs.hatchling];
+          dependencies = pythonDeps;
 
-          dependencies = with pkgs.python3Packages; [
-            appdirs
-            click
-            pendulum
-            pyside6
-            requests
-            clickup-python-sdk
-          ];
+          meta = {
+            inherit (project) description;
+            mainProgram = "zup";
+          };
         };
       in {
         packages.default = zup;
 
         devShells.default = pkgs.mkShell {
           packages = [
-            (pkgs.python3.withPackages (ps:
-              with ps; [
-                appdirs
-                click
-                pendulum
-                pyside6
-                requests
-                clickup-python-sdk
-              ]))
+            (python.withPackages (_: pythonDeps))
             pkgs.pyright
           ];
         };
