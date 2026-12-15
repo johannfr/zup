@@ -16,6 +16,13 @@ the runtime dependencies for both the development shell and the application.
 `flake.lock` pins the Nix inputs; `pyproject.toml` defines the Python package
 metadata, requirements, and entry points.
 
+Run `nix flake update` to refresh the pinned inputs, then `nix build` and
+`nix develop -c python -m unittest discover -s tests` before committing the
+lock file. This follows the stable release selected in `flake.nix`; change
+`nixos-26.11` there when moving to a new release. The ClickUp SDK is not in
+Nixpkgs, so its PyPI version and wheel hash are maintained separately in
+`nix/clickup-python-sdk.nix`.
+
 ## Usage
 
 ### Setup
