@@ -27,7 +27,6 @@ class TaskFetchTest(unittest.TestCase):
         with patch("zup.zup.ConfigStore", return_value=self.config):
             self.idle = QIcon(resolve_icon("zup.png"))
             self.tray = SystemTrayIcon(self.idle)
-        self.tray.wake_timer.stop()
 
     def tearDown(self):
         self.tray._fetch_pool.waitForDone(5000)
@@ -62,8 +61,7 @@ class TaskFetchTest(unittest.TestCase):
             expected = QIcon(resolve_icon("fetching.png")).pixmap(24).toImage()
             self.assertFalse(expected.isNull())
             self.assertEqual(self.tray.icon().pixmap(24).toImage(), expected)
-            self.settings["next_run"] = ""
-            self.tray._timer_tick()
+            self.tray.scheduler.registration_due.emit()
             self.tray._log_work()
             with patch("zup.zup.Configuration") as settings:
                 QTimer.singleShot(0, self.tray._settings_action)

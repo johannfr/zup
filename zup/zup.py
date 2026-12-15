@@ -5,7 +5,6 @@ A PySide6 (Qt6) application for registering time spent on ClickUp tasks.
 import logging
 import os
 import re
-import signal
 import sys
 from typing import cast
 
@@ -16,7 +15,6 @@ from PySide6.QtCore import (
     QRunnable,
     Qt,
     QThreadPool,
-    QTimer,
     Signal,
     Slot,
 )
@@ -42,12 +40,8 @@ from PySide6.QtWidgets import (
 from zup.clickup_client import ClickUpClient, RegistrationRejected
 from zup.config_store import ConfigStore
 from zup.configuration import Configuration
-from zup.constants import (
-    DEFAULT_INTERVAL_HOURS,
-    DEFAULT_INTERVAL_MINUTES,
-    DEFAULT_SCHEDULE_LIST,
-    DEFAULT_SCHEDULE_TYPE,
-)
+from zup.scheduler import Scheduler
+from zup.signal_handler import quit_on_signals
 
 LOG = logging.getLogger(__name__)
 
@@ -156,12 +150,14 @@ class LogWorkDialog(QDialog):
     def __init__(
         self,
         config_store: ConfigStore,
+        scheduler: Scheduler,
         client: ClickUpClient | None,
         raw_issues: list[dict],
         parent: QWidget | None = None,
     ) -> None:
         QDialog.__init__(self, parent)
         self.config_store = config_store
+        self.scheduler = scheduler
         self.setWindowTitle(self.tr("Log Work"))
         self.installEventFilter(self)
         self.internal_close_flag = False
@@ -195,7 +191,7 @@ class LogWorkDialog(QDialog):
         self.description_edit.setPlaceholderText(self.tr("Description (optional)"))
         self.description_edit.setAccessibleName(self.tr("Description"))
 
-        self.duration_selector = QComboBox()
+        self.duration_selector = QComboBox(self)
         self.duration_selector.setEditable(True)
         duration_values = [
             self.tr("4 h"),
@@ -224,12 +220,13 @@ class LogWorkDialog(QDialog):
         snooze_button.setIcon(QIcon(resolve_icon("snooze.png")))
         snooze_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         snooze_menu = QMenu(self)
-        snooze_menu.addAction(self.tr("15 minutes"), lambda: self._snooze(15))
-        snooze_menu.addAction(self.tr("30 minutes"), lambda: self._snooze(30))
-        snooze_menu.addAction(self.tr("1 hour"), lambda: self._snooze(60))
-        snooze_menu.addAction(self.tr("4 hours"), lambda: self._snooze(4 * 60))
-        snooze_menu.addAction(self.tr("Next day"), lambda: self._snooze(-1))
-        snooze_menu.addAction(self.tr("Next Monday"), lambda: self._snooze(-2))
+        snooze_menu.addAction(self.tr("15 minutes"), lambda: scheduler.snooze(15))
+        snooze_menu.addAction(self.tr("30 minutes"), lambda: scheduler.snooze(30))
+        snooze_menu.addAction(self.tr("1 hour"), lambda: scheduler.snooze(60))
+        snooze_menu.addAction(self.tr("4 hours"), lambda: scheduler.snooze(240))
+        snooze_menu.addAction(self.tr("Next day"), scheduler.snooze_until_tomorrow)
+        snooze_menu.addAction(self.tr("Next Monday"), scheduler.snooze_until_monday)
+        snooze_menu.triggered.connect(self.hide)
         snooze_button.setMenu(snooze_menu)
 
         task_layout = QVBoxLayout()
@@ -321,16 +318,9 @@ class LogWorkDialog(QDialog):
             LOG.debug("EventHandler: closeEvent: Internal close. Not doing anything.")
             self.hide()
             return
-        next_run = self.config_store.get("next_run")
-        if (
-            len(next_run) == 0
-            or cast(pendulum.DateTime, pendulum.parse(next_run)) < pendulum.now()
-        ):
-            LOG.debug("Snoozing due to closeEvent")
-            self._snooze(15)
-        else:
-            LOG.debug("Just closing.")
-            self.hide()
+        if self.scheduler.is_due():
+            self.scheduler.snooze(15)
+        self.hide()
 
     def eventFilter(self, widget, event: QEvent) -> bool:
         if (
@@ -347,66 +337,6 @@ class LogWorkDialog(QDialog):
             return True
         else:
             return super().eventFilter(widget, event)
-
-    def _snooze(self, duration: int) -> None:
-        if duration > 0:
-            LOG.debug("Snooze: Normal duration: %d", duration)
-            next_run = pendulum.now().add(minutes=duration)
-        else:
-            LOG.debug("Snooze: Special duration: %d", duration)
-            if duration == -1:
-                next_run = pendulum.tomorrow().add(hours=6)
-            elif duration == -2:
-                next_run = pendulum.now().next(pendulum.MONDAY).add(hours=6)
-            else:
-                raise ValueError(f"Unknown snooze duration: {duration}")
-
-        self.config_store.set("next_run", next_run.for_json())
-        self.hide()
-
-    def _schedule_next_run(self) -> None:
-        next_run = self.config_store.get("next_run")
-        if (
-            len(next_run) == 0
-            or cast(pendulum.DateTime, pendulum.parse(next_run)) < pendulum.now()
-        ):
-            LOG.debug("Schedule run in the future")
-            if (
-                self.config_store.get("schedule_type", DEFAULT_SCHEDULE_TYPE)
-                == "schedule"
-            ):
-                scheduled_run = None
-                for time_value in self.config_store.get(
-                    "schedule_list", DEFAULT_SCHEDULE_LIST
-                ):
-                    hours, minutes = time_value.split(":")
-                    pendulum_time = pendulum.today().add(
-                        hours=int(hours), minutes=int(minutes)
-                    )
-                    if pendulum_time > pendulum.now():
-                        scheduled_run = pendulum_time
-                        break
-                if scheduled_run is None:
-                    hours, minutes = self.config_store.get(
-                        "schedule_list", DEFAULT_SCHEDULE_LIST
-                    )[0].split(":")
-                    scheduled_run = pendulum.tomorrow().add(
-                        hours=int(hours), minutes=int(minutes)
-                    )
-            else:
-                interval_hours = self.config_store.get(
-                    "interval_hours", DEFAULT_INTERVAL_HOURS
-                )
-                interval_minutes = self.config_store.get(
-                    "interval_minutes", DEFAULT_INTERVAL_MINUTES
-                )
-                scheduled_run = pendulum.now().add(
-                    hours=interval_hours, minutes=interval_minutes
-                )
-            LOG.debug("Next run scheduled at: %s", scheduled_run)
-            self.config_store.set("next_run", scheduled_run.for_json())
-        else:
-            LOG.debug("We were probably executed manually. Won't schedule.")
 
     def _register_action(self) -> None:
         if self.pending_registration is not None:
@@ -484,7 +414,7 @@ class LogWorkDialog(QDialog):
             history = self.config_store.get("registration_history", [])
             self.config_store.set("registration_history", [*history[-4:], record])
             self.config_store.set("last_registration_issue_id", record["issue_id"])
-            self._schedule_next_run()
+            self.scheduler.schedule_next_run()
         except OSError:
             warnings.append(
                 self.tr("Could not save local history or reminder settings.")
@@ -497,7 +427,7 @@ class LogWorkDialog(QDialog):
         self.hide()
 
     def _cancel_action(self) -> None:
-        self._schedule_next_run()
+        self.scheduler.schedule_next_run()
         self.close()
 
 
@@ -534,13 +464,8 @@ class SystemTrayIcon(QSystemTrayIcon):
         self.setContextMenu(self.main_menu)
         self.activated.connect(self._activated_action)
 
-        # Set up a wake-timer that checks every minute if it is time to show a
-        # LogWorkDialog.
-        self.wake_timer = QTimer(self._parent_widget)
-        self.wake_timer.setTimerType(Qt.TimerType.VeryCoarseTimer)
-        self.wake_timer.timeout.connect(self._timer_tick)
-        self.wake_timer.start(60 * 1000)
-        self._timer_tick()
+        self.scheduler = Scheduler(self.config_store, self)
+        self.scheduler.registration_due.connect(self._registration_due)
 
     def _activated_action(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         LOG.debug(reason)
@@ -601,30 +526,12 @@ class SystemTrayIcon(QSystemTrayIcon):
             return
         self.setIcon(self._idle_icon)
         self._logwork_dialog = LogWorkDialog(
-            self.config_store, client, issues, self._parent_widget
+            self.config_store, self.scheduler, client, issues, self._parent_widget
         )
 
-    def _timer_tick(self) -> None:
-        if self._logwork_dialog is not None and self._logwork_dialog.isVisible():
-            LOG.debug("Window is already open.")
-            return
-
-        if not self.config_store.get("clickup_token", ""):
-            LOG.debug("No ClickUp token configured. Opening settings.")
-            if self._settings_dialog is None or not self._settings_dialog.isVisible():
-                self._settings_action()
-            return
-
-        next_run = self.config_store.get("next_run")
-        if len(next_run) == 0:
-            LOG.debug("We have never executed. We should do that right now..")
+    def _registration_due(self) -> None:
+        if self._logwork_dialog is None or not self._logwork_dialog.isVisible():
             self._log_work()
-        else:
-            next_run_dt = cast(pendulum.DateTime, pendulum.parse(next_run))
-            LOG.debug("Next run at/after: %s", next_run_dt)
-            if next_run_dt <= pendulum.now():
-                LOG.debug("It's time to pop up the registration window")
-                self._log_work()
 
 
 def _maybe_migrate_tp_config(config_store: ConfigStore) -> None:
@@ -657,21 +564,18 @@ def _maybe_migrate_tp_config(config_store: ConfigStore) -> None:
 
 def main() -> None:
     config_store = ConfigStore()
-    config_store.set("next_run", "")
     logging.basicConfig(
         level=logging.DEBUG,
         format="%(levelname)-8s %(funcName)s:%(filename)s:%(lineno)d %(message)s",
     )
     app = QApplication(sys.argv)
-    signal.signal(signal.SIGINT, lambda *_: (LOG.info("Exiting"), app.quit()))
-    sigint_timer = QTimer()
-    sigint_timer.start(500)
-    sigint_timer.timeout.connect(lambda: None)
-    _maybe_migrate_tp_config(config_store)
-    root_widget = QWidget()
-    tray_icon = SystemTrayIcon(QIcon(resolve_icon("zup.png")), root_widget)
-    tray_icon.show()
-    sys.exit(app.exec())
+    with quit_on_signals(app):
+        _maybe_migrate_tp_config(config_store)
+        root_widget = QWidget()
+        tray_icon = SystemTrayIcon(QIcon(resolve_icon("zup.png")), root_widget)
+        tray_icon.show()
+        tray_icon.scheduler.start()
+        sys.exit(app.exec())
 
 
 if __name__ == "__main__":

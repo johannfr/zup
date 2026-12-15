@@ -32,7 +32,10 @@ class RegistrationTest(unittest.TestCase):
             ],
         }.get
         self.config.get_clickup_lists.return_value = [{"id": "123", "name": "Work"}]
-        self.dialog = LogWorkDialog(self.config, ClickUpClient("test"), [issue])
+        self.scheduler = Mock()
+        self.dialog = LogWorkDialog(
+            self.config, self.scheduler, ClickUpClient("test"), [issue]
+        )
         self.dialog.cu_client._team_id = "workspace"
         self.dialog.description_edit.setText("  Tested login  ")
         self.warning = self.enterContext(patch.object(QMessageBox, "warning"))
@@ -48,6 +51,16 @@ class RegistrationTest(unittest.TestCase):
     def tearDown(self):
         self.dialog.hide()
         self.dialog.deleteLater()
+
+    def test_close_snoozes_only_when_due(self):
+        self.scheduler.is_due.return_value = False
+        self.dialog.close()
+        self.scheduler.snooze.assert_not_called()
+        self.dialog.show()
+        self.scheduler.is_due.return_value = True
+        self.dialog.close()
+        self.scheduler.snooze.assert_called_once_with(15)
+        self.assertFalse(self.dialog.isVisible())
 
     def finish(self):
         self.assertTrue(self.dialog.submit_thread_pool.waitForDone(5000))
